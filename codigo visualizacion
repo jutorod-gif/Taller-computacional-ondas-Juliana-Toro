@@ -1,0 +1,481 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
+from matplotlib.patches import Arc
+from matplotlib.widgets import Slider, Button
+
+# Parametros:
+
+L = 10.0           # Longitud AC' sobre la frontera (y = 0)
+N_WAVELETS = 9     # Número de fuentes secundarias de Huygens a lo largo de AC'
+i_deg_init = 35.0  # Ángulo de incidencia inicial (grados)
+v1_init = 1.00     # Velocidad de onda en el Medio 1
+v2_init = 0.60     # Velocidad de onda en el Medio 2 (v2 < v1 como en Fig. 8-9)
+
+# Estado de la simulación
+state = {
+    "i_deg": i_deg_init,
+    "v1": v1_init,
+    "v2": v2_init,
+    "tau": 0.65,       # Tiempo normalizado t / Delta_t en [0, 1]
+    "playing": True,
+    "updating_slider": False
+}
+
+# Grafico
+
+plt.rcParams["font.sans-serif"] = "DejaVu Sans"
+plt.rcParams["axes.edgecolor"] = "#333333"
+
+fig = plt.figure(figsize=(13, 8))
+fig.canvas.manager.set_window_title("Taller Computacional - Principio de Huygens (French Fig. 8-9)")
+
+# eje principal para la construcción geométrica 2D
+ax = fig.add_axes([0.06, 0.25, 0.58, 0.69])
+ax.set_aspect("equal")
+ax.set_xlim(-3.8, 12.2)
+ax.set_ylim(-6.2, 8.2)
+ax.grid(True, linestyle=":", alpha=0.35)
+ax.set_xlabel("Posición x (Frontera en y = 0)", fontsize=10)
+ax.set_ylabel("Posición y", fontsize=10)
+
+# panel para comprobar las leyes de la reflexión y la refracción propuestas en las páginas 271 y 272 del french
+ax_info = fig.add_axes([0.67, 0.25, 0.30, 0.69])
+ax_info.axis("off")
+
+# fondos de medio 1 y medio 2
+ax.axhspan(0, 8.5, color="#eef6ff", alpha=0.45, zorder=0)
+ax.axhspan(-6.5, 0, color="#fff5eb", alpha=0.55, zorder=0)
+ax.axhline(0, color="black", linewidth=2.0, zorder=4)
+
+ax.text(-3.4, 7.4, "MEDIO 1 (v₁)", fontsize=10, fontweight="bold", color="#1b4f72")
+ax.text(-3.4, -5.7, "MEDIO 2 (v₂)", fontsize=10, fontweight="bold", color="#7e5109")
+
+# frontera AC' resaltada
+line_ACp, = ax.plot([0, L], [0, 0], color="black", linewidth=2.5, zorder=5)
+
+# frente incidente inicial AA' (referencia) y trayectorias de rayos extremos
+line_AAp, = ax.plot([], [], "--", color="#555555", linewidth=1.3, label="Frente inicial AA'")
+line_ray_left, = ax.plot([], [], ":", color="#2c3e50", linewidth=1.2)
+line_ray_right, = ax.plot([], [], ":", color="#2c3e50", linewidth=1.2)
+
+# frente incidente móvil BB' (o C' en tau=1)
+line_BBp, = ax.plot([], [], "-", color="#1f77b4", linewidth=2.6, label="Frente incidente BB'", zorder=6)
+
+# frentes reflejado (BB'' -> C'C'') y refractado (BB''' -> C'C''')
+line_refl, = ax.plot([], [], "-", color="#d62728", linewidth=2.6, label="Frente reflejado", zorder=7)
+line_refr, = ax.plot([], [], "-", color="#2ca02c", linewidth=2.6, label="Frente refractado", zorder=7)
+
+# radios perpendiculares desde A hasta los puntos de tangencia (AC'' y AC''')
+line_rad_refl, = ax.plot([], [], "--", color="#d62728", linewidth=1.4, zorder=6)
+line_rad_refr, = ax.plot([], [], "--", color="#2ca02c", linewidth=1.4, zorder=6)
+
+# listas de líneas para semicírculos superiores e inferiores
+theta_up = np.linspace(0, np.pi, 180)
+theta_dn = np.linspace(np.pi, 2 * np.pi, 180)
+
+wavelets_refl = [
+    ax.plot([], [], "-", color="#d62728", alpha=0.45 if k > 0 else 0.90,
+            linewidth=1.1 if k > 0 else 1.8, zorder=3)[0]
+    for k in range(N_WAVELETS)
+]
+wavelets_refr = [
+    ax.plot([], [], "-", color="#2ca02c", alpha=0.45 if k > 0 else 0.90,
+            linewidth=1.1 if k > 0 else 1.8, zorder=3)[0]
+    for k in range(N_WAVELETS)
+]
+
+# Puntos notables (A, A', B, B', B'', B''', C', C'', C''') de la figura
+pts_sources, = ax.plot([], [], "o", color="black", markersize=4, zorder=8)
+pts_notables, = ax.plot([], [], "o", color="#111111", markersize=6, zorder=9)
+
+# labels
+labels = {}
+for name in ["A", "Ap", "B", "Bp", "Bpp", "Bppp", "Cp", "Cpp", "Cppp", "i", "ip", "r"]:
+    labels[name] = ax.text(0, 0, "", fontsize=10, fontweight="bold", zorder=10)
+
+# las flechas de dirección de rayos (propagación perpendicular a los frentes)
+quiver_rays = ax.quiver(
+    [0, 0, 0, 0], [0, 0, 0, 0],
+    [0, 0, 0, 0], [0, 0, 0, 0],
+    angles="xy", scale_units="xy", scale=1.0,
+    color=["#1f77b4", "#1f77b4", "#d62728", "#2ca02c"],
+    width=0.006, headwidth=4.5, headlength=5.5, zorder=9
+)
+
+# los arcos para visualizar los ángulos i, i' y r
+arc_i = Arc((0, 0), 2.2, 2.2, angle=0, theta1=0, theta2=35, color="#1f77b4", lw=1.6)
+arc_ip = Arc((L, 0), 2.4, 2.4, angle=0, theta1=145, theta2=180, color="#d62728", lw=1.6)
+arc_r = Arc((L, 0), 2.8, 2.8, angle=0, theta1=180, theta2=200, color="#2ca02c", lw=1.6)
+ax.add_patch(arc_i)
+ax.add_patch(arc_ip)
+ax.add_patch(arc_r)
+
+ax.legend(loc="upper right", fontsize=8.5, framealpha=0.92)
+
+# texto del panel
+info_text = ax_info.text(
+    0.02, 0.98, "", transform=ax_info.transAxes,
+    va="top", ha="left", fontsize=9.5, family="monospace",
+    bbox=dict(boxstyle="round,pad=0.6", facecolor="#f8f9f9", edgecolor="#bdc3c7")
+)
+
+
+# función para actualizar la geometría de la construcción de Huygens-Fresnel
+def update_geometry():
+    i_rad = np.radians(state["i_deg"])
+    v1 = state["v1"]
+    v2 = state["v2"]
+    tau = state["tau"]
+
+    sin_i = np.sin(i_rad)
+    cos_i = np.cos(i_rad)
+
+    # tiempo total Delta_t para que el frente vaya de A' a C'
+    delta_t = (L * sin_i) / v1
+    t = tau * delta_t
+
+    # puntos fijos A, C' y A'
+    A = np.array([0.0, 0.0])
+    Cp = np.array([L, 0.0])
+    Ap = np.array([L * cos_i**2, L * sin_i * cos_i])
+
+    # punto de contacto móvil B sobre AC' y extremo superior B' del frente incidente
+    xB = tau * L
+    B = np.array([xB, 0.0])
+    Bp = Ap + tau * (Cp - Ap)
+
+    # frente inicial AA' y rayos incidentes laterales
+    line_AAp.set_data([A[0], Ap[0]], [A[1], Ap[1]])
+    u_inc = np.array([sin_i, -cos_i])  # Vector unitario rayo incidente
+    ray_start_L = A - 2.5 * u_inc
+    ray_start_R = Ap - 1.8 * u_inc
+    line_ray_left.set_data([ray_start_L[0], A[0]], [ray_start_L[1], A[1]])
+    line_ray_right.set_data([ray_start_R[0], Cp[0]], [ray_start_R[1], Cp[1]])
+
+    # frente incidente móvil BB'
+    line_BBp.set_data([B[0], Bp[0]], [B[1], Bp[1]])
+
+    # posiciones de las fuentes secundarias de Huygens en AC'
+    x_sources = np.linspace(0.0, L, N_WAVELETS)
+    active_x = []
+
+    for k, xk in enumerate(x_sources):
+        tk = (xk * sin_i) / v1
+        if t > tk + 1e-6:
+            active_x.append(xk)
+            R1_k = v1 * (t - tk)
+            R2_k = v2 * (t - tk)
+            wavelets_refl[k].set_data(xk + R1_k * np.cos(theta_up), R1_k * np.sin(theta_up))
+            wavelets_refr[k].set_data(xk + R2_k * np.cos(theta_dn), R2_k * np.sin(theta_dn))
+        else:
+            wavelets_refl[k].set_data([], [])
+            wavelets_refr[k].set_data([], [])
+
+    pts_sources.set_data(active_x, np.zeros_like(active_x))
+
+    # radios desde A en el instante t
+    R1_A = v1 * t
+    R2_A = v2 * t
+
+    # geometria de la reflexion (i' = i)
+    u_refl = np.array([sin_i, cos_i])
+    Bpp = A + R1_A * u_refl  # Punto de tangencia en la ondícula de A (C'' cuando tau=1)
+
+    if tau > 1e-4:
+        line_refl.set_data([B[0], Bpp[0]], [B[1], Bpp[1]])
+        line_rad_refl.set_data([A[0], Bpp[0]], [A[1], Bpp[1]])
+    else:
+        line_refl.set_data([], [])
+        line_rad_refl.set_data([], [])
+
+    # geometria de la refraccion (Ley de Snell: sin(r) = (v2/v1)*sin(i))
+    sin_r = (v2 / v1) * sin_i
+    total_internal_reflection = sin_r > 1.0
+
+    if not total_internal_reflection and tau > 1e-4:
+        r_rad = np.arcsin(sin_r)
+        cos_r = np.cos(r_rad)
+        u_refr = np.array([sin_r, -cos_r])
+        Bppp = A + R2_A * u_refr  
+
+        line_refr.set_data([B[0], Bppp[0]], [B[1], Bppp[1]])
+        line_rad_refr.set_data([A[0], Bppp[0]], [A[1], Bppp[1]])
+    else:
+        r_rad = np.nan
+        Bppp = np.array([np.nan, np.nan])
+        line_refr.set_data([], [])
+        line_rad_refr.set_data([], [])
+
+    # actualización de rayos
+    arrow_len = 1.45
+    q_x = [ray_start_L[0] + 0.5 * u_inc[0], ray_start_R[0] + 0.3 * u_inc[0], 0.0, 0.0]
+    q_y = [ray_start_L[1] + 0.5 * u_inc[1], ray_start_R[1] + 0.3 * u_inc[1], 0.0, 0.0]
+    q_u = [arrow_len * u_inc[0], arrow_len * u_inc[0], 0.0, 0.0]
+    q_v = [arrow_len * u_inc[1], arrow_len * u_inc[1], 0.0, 0.0]
+
+    if tau > 0.08:
+        mid_refl = 0.5 * (B + Bpp)
+        q_x[2], q_y[2] = mid_refl[0], mid_refl[1]
+        q_u[2], q_v[2] = arrow_len * u_refl[0], arrow_len * u_refl[1]
+
+        if not total_internal_reflection:
+            mid_refr = 0.5 * (B + Bppp)
+            q_x[3], q_y[3] = mid_refr[0], mid_refr[1]
+            q_u[3], q_v[3] = arrow_len * u_refr[0], arrow_len * u_refr[1]
+
+    quiver_rays.set_offsets(np.column_stack([q_x, q_y]))
+    quiver_rays.set_UVC(q_u, q_v)
+
+    # actualizacion de puntos (Fig. 8-9a vs Fig. 8-9b)
+    is_final = tau >= 0.985
+    notable_x = [A[0], Ap[0], Cp[0]]
+    notable_y = [A[1], Ap[1], Cp[1]]
+
+    labels["A"].set_position((A[0] - 0.45, A[1] - 0.55))
+    labels["A"].set_text("A")
+    labels["Ap"].set_position((Ap[0] + 0.15, Ap[1] + 0.15))
+    labels["Ap"].set_text("A'")
+    labels["Cp"].set_position((Cp[0] + 0.18, Cp[1] - 0.45))
+    labels["Cp"].set_text("C'")
+
+    if is_final:
+        # etiquetas figura 8-9(b)
+        labels["B"].set_text("")
+        labels["Bp"].set_text("")
+        labels["Bpp"].set_text("")
+        labels["Bppp"].set_text("")
+
+        notable_x.append(Bpp[0])
+        notable_y.append(Bpp[1])
+        labels["Cpp"].set_position((Bpp[0] - 0.35, Bpp[1] + 0.25))
+        labels["Cpp"].set_text("C''")
+
+        if not total_internal_reflection:
+            notable_x.append(Bppp[0])
+            notable_y.append(Bppp[1])
+            labels["Cppp"].set_position((Bppp[0] - 0.45, Bppp[1] - 0.65))
+            labels["Cppp"].set_text("C'''")
+        else:
+            labels["Cppp"].set_text("")
+    else:
+        # etiquetas figura 8-9(a)
+        labels["Cpp"].set_text("")
+        labels["Cppp"].set_text("")
+
+        if tau > 0.05:
+            notable_x.extend([B[0], Bp[0], Bpp[0]])
+            notable_y.extend([B[1], Bp[1], Bpp[1]])
+            labels["B"].set_position((B[0] + 0.08, B[1] - 0.55))
+            labels["B"].set_text("B")
+            labels["Bp"].set_position((Bp[0] + 0.15, Bp[1] + 0.10))
+            labels["Bp"].set_text("B'")
+            labels["Bpp"].set_position((Bpp[0] - 0.30, Bpp[1] + 0.25))
+            labels["Bpp"].set_text("B''")
+
+            if not total_internal_reflection:
+                notable_x.append(Bppp[0])
+                notable_y.append(Bppp[1])
+                labels["Bppp"].set_position((Bppp[0] - 0.45, Bppp[1] - 0.65))
+                labels["Bppp"].set_text("B'''")
+            else:
+                labels["Bppp"].set_text("")
+        else:
+            for k_lbl in ["B", "Bp", "Bpp", "Bppp"]:
+                labels[k_lbl].set_text("")
+
+    pts_notables.set_data(notable_x, notable_y)
+
+    # arcos
+    arc_i.theta1 = 0.0
+    arc_i.theta2 = state["i_deg"]
+    labels["i"].set_position((1.35 * np.cos(0.5 * i_rad), 1.35 * np.sin(0.5 * i_rad) - 0.1))
+    labels["i"].set_text("i")
+
+    if is_final:
+        arc_ip.set_visible(True)
+        arc_ip.theta1 = 180.0 - state["i_deg"]
+        arc_ip.theta2 = 180.0
+        mid_ip = np.radians(180.0 - 0.5 * state["i_deg"])
+        labels["ip"].set_position((L + 1.55 * np.cos(mid_ip) - 0.2, 1.55 * np.sin(mid_ip)))
+        labels["ip"].set_text("i'")
+
+        if not total_internal_reflection:
+            r_deg = np.degrees(r_rad)
+            arc_r.set_visible(True)
+            arc_r.theta1 = 180.0
+            arc_r.theta2 = 180.0 + r_deg
+            mid_r = np.radians(180.0 + 0.5 * r_deg)
+            labels["r"].set_position((L + 1.75 * np.cos(mid_r) - 0.2, 1.75 * np.sin(mid_r) - 0.15))
+            labels["r"].set_text("r")
+        else:
+            arc_r.set_visible(False)
+            labels["r"].set_text("")
+    else:
+        arc_ip.set_visible(False)
+        arc_r.set_visible(False)
+        labels["ip"].set_text("")
+        labels["r"].set_text("")
+
+    
+    fase_str = "Fig. 8-9(b): Frente en C' (t = Δt)" if is_final else "Fig. 8-9(a): Avance intermedio (0 < t < Δt)"
+    ax.set_title(f"Construcción de Huygens-Fresnel — {fase_str}", fontsize=11.5, fontweight="bold")
+
+    # para el panel:
+    ACp_len = L
+    ApCp_len = v1 * delta_t
+    ACpp_len = v1 * delta_t
+    ACppp_len = v2 * delta_t
+
+    sin_i_geom = ApCp_len / ACp_len
+    sin_ip_geom = ACpp_len / ACp_len
+
+    txt = (
+        "VERIFICACIÓN GEOMÉTRICA\n"
+        "(French, págs. 271 - 272)\n"
+        "══════════════════════════════\n"
+        f"Parámetros:\n"
+        f"  v₁ = {v1:.2f} u/s\n"
+        f"  v₂ = {v2:.2f} u/s\n"
+        f"  t / Δt = {tau:.2f}  (Δt = {delta_t:.2f} s)\n\n"
+        f"Segmentos en t = Δt:\n"
+        f"  AC'   = {ACp_len:.3f}\n"
+        f"  A'C'  = v₁Δt = {ApCp_len:.3f}\n"
+        f"  AC''  = v₁Δt = {ACpp_len:.3f}\n"
+        f"  AC''' = v₂Δt = {ACppp_len:.3f}\n"
+        "──────────────────────────────\n"
+        "1. LEY DE REFLEXIÓN (p. 271):\n"
+        f"  sin(i)  = A'C'/AC' = {sin_i_geom:.4f}\n"
+        f"  sin(i') = AC''/AC' = {sin_ip_geom:.4f}\n"
+        f"  i = {state['i_deg']:.2f}°  |  i' = {state['i_deg']:.2f}°\n"
+        "  ✔ Se cumple: i = i'\n"
+        "──────────────────────────────\n"
+        "2. LEY DE SNELL (Ec. 8-12):\n"
+    )
+
+    if not total_internal_reflection:
+        r_deg = np.degrees(r_rad)
+        sin_r_geom = ACppp_len / ACp_len
+        ratio_sin = sin_i_geom / sin_r_geom
+        ratio_v = v1 / v2
+        txt += (
+            f"  sin(r) = AC'''/AC' = {sin_r_geom:.4f}\n"
+            f"  Ángulo r = {r_deg:.2f}°\n"
+            f"  sin(i) / sin(r) = {ratio_sin:.4f}\n"
+            f"  v₁ / v₂         = {ratio_v:.4f}\n"
+            "  ✔ Se cumple: sin(i)/sin(r) = v₁/v₂"
+        )
+    else:
+        i_crit = np.degrees(np.arcsin(v1 / v2))
+        txt += (
+            f"  sin(r) = (v₂/v₁)sin(i) = {sin_r:.3f} > 1\n"
+            f"  Ángulo crítico i_c = {i_crit:.2f}°\n"
+            "  ⚠ REFLEXIÓN INTERNA TOTAL\n"
+            "  (No existe frente refractado)"
+        )
+
+    info_text.set_text(txt)
+    fig.canvas.draw_idle()
+
+
+
+# deslizadores y botones
+
+ax_sl_i = fig.add_axes([0.13, 0.15, 0.45, 0.025])
+ax_sl_v1 = fig.add_axes([0.13, 0.11, 0.45, 0.025])
+ax_sl_v2 = fig.add_axes([0.13, 0.07, 0.45, 0.025])
+ax_sl_t = fig.add_axes([0.13, 0.03, 0.45, 0.025])
+
+sl_i = Slider(ax_sl_i, "Ángulo i (°)", 10.0, 75.0, valinit=i_deg_init, valstep=0.5)
+sl_v1 = Slider(ax_sl_v1, "Velocidad v₁", 0.30, 1.80, valinit=v1_init, valstep=0.05)
+sl_v2 = Slider(ax_sl_v2, "Velocidad v₂", 0.20, 1.80, valinit=v2_init, valstep=0.05)
+sl_t = Slider(ax_sl_t, "Tiempo t / Δt", 0.00, 1.00, valinit=0.65, valstep=0.01)
+
+def on_slider_change(val):
+    if state["updating_slider"]:
+        return
+    state["i_deg"] = sl_i.val
+    state["v1"] = sl_v1.val
+    state["v2"] = sl_v2.val
+    state["tau"] = sl_t.val
+    update_geometry()
+
+def on_time_slider_change(val):
+    if state["updating_slider"]:
+        return
+    state["playing"] = False
+    btn_play.label.set_text("▶ Reanudar")
+    state["tau"] = sl_t.val
+    update_geometry()
+
+sl_i.on_changed(on_slider_change)
+sl_v1.on_changed(on_slider_change)
+sl_v2.on_changed(on_slider_change)
+sl_t.on_changed(on_time_slider_change)
+
+# Botones de control rápido
+ax_btn_play = fig.add_axes([0.67, 0.13, 0.13, 0.045])
+ax_btn_89a = fig.add_axes([0.82, 0.13, 0.15, 0.045])
+ax_btn_89b = fig.add_axes([0.82, 0.06, 0.15, 0.045])
+ax_btn_rst = fig.add_axes([0.67, 0.06, 0.13, 0.045])
+
+btn_play = Button(ax_btn_play, "❚❚ Pausar")
+btn_89a = Button(ax_btn_89a, "Ver Fig. 8-9(a)")
+btn_89b = Button(ax_btn_89b, "Ver Fig. 8-9(b)")
+btn_rst = Button(ax_btn_rst, "Reiniciar")
+
+def toggle_play(event):
+    state["playing"] = not state["playing"]
+    btn_play.label.set_text("❚❚ Pausar" if state["playing"] else "▶ Reanudar")
+
+def show_fig_89a(event):
+    state["playing"] = False
+    btn_play.label.set_text("▶ Reanudar")
+    state["tau"] = 0.65
+    state["updating_slider"] = True
+    sl_t.set_val(0.65)
+    state["updating_slider"] = False
+    update_geometry()
+
+def show_fig_89b(event):
+    state["playing"] = False
+    btn_play.label.set_text("▶ Reanudar")
+    state["tau"] = 1.00
+    state["updating_slider"] = True
+    sl_t.set_val(1.00)
+    state["updating_slider"] = False
+    update_geometry()
+
+def reset_all(event):
+    state["updating_slider"] = True
+    sl_i.set_val(i_deg_init)
+    sl_v1.set_val(v1_init)
+    sl_v2.set_val(v2_init)
+    sl_t.set_val(0.0)
+    state["updating_slider"] = False
+    state.update({"i_deg": i_deg_init, "v1": v1_init, "v2": v2_init, "tau": 0.0, "playing": True})
+    btn_play.label.set_text("❚❚ Pausar")
+    update_geometry()
+
+btn_play.on_clicked(toggle_play)
+btn_89a.on_clicked(show_fig_89a)
+btn_89b.on_clicked(show_fig_89b)
+btn_rst.on_clicked(reset_all)
+
+# bucle
+
+def animate(frame):
+    if state["playing"]:
+        new_tau = state["tau"] + 0.012
+        if new_tau > 1.0:
+            new_tau = 0.0
+        state["tau"] = new_tau
+        state["updating_slider"] = True
+        sl_t.set_val(new_tau)
+        state["updating_slider"] = False
+        update_geometry()
+    return []
+
+update_geometry()
+ani = FuncAnimation(fig, animate, interval=40, blit=False, cache_frame_data=False)
+plt.show()
